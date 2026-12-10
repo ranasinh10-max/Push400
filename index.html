@@ -133,6 +133,36 @@ body::before{content:"";position:fixed;inset:-20%;z-index:-1;background:
 .hero .stat .n{background:linear-gradient(180deg,#fff,#ffd2b0);-webkit-background-clip:text;background-clip:text;color:transparent}
 #app{animation:fade .35s ease}
 @keyframes fade{from{opacity:0;transform:translateY(6px)}}
+
+.stepper{display:flex;align-items:center;justify-content:space-between;margin:0 4px 10px;color:var(--muted);font-weight:600;font-size:15px}
+.stepper .sp{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:4px}
+.stepper .sp button{width:44px;height:40px;border:0;border-radius:10px;background:var(--card2);color:#fff;font-size:24px;font-weight:700;font-family:inherit}
+.stepper .sp b{min-width:42px;text-align:center;color:#fff;font-size:20px;font-variant-numeric:tabular-nums}
+.restday{text-align:center;padding:22px 18px;border-radius:22px;background:linear-gradient(135deg,rgba(31,181,255,.16),rgba(120,90,255,.08));border:1px solid rgba(31,181,255,.35)}
+.restday .zz{font-size:40px;animation:float 3s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-6px)}}
+.restday h2{font-size:26px;margin-top:4px}
+.restday p{color:var(--muted);margin:6px 0 14px;line-height:1.4}
+.eta{margin:12px 4px 0;color:var(--muted);font-size:14px;text-align:center}
+.eta b{color:var(--text)}
+.week{margin-top:14px;border-radius:20px;padding:12px 14px;background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,.015));border:1px solid rgba(255,255,255,.08)}
+.week .wl{display:flex;justify-content:space-between;font-size:14px;color:var(--muted);margin-bottom:10px}
+.week .wl b{color:var(--text)}
+.wds{display:flex;justify-content:space-between}
+.wd{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11px;font-weight:700;color:var(--muted)}
+.wd i{width:26px;height:26px;border-radius:50%;border:2px solid #34344e;display:block}
+.wd.full i{background:linear-gradient(135deg,#1fb5ff,#3ddc97);border-color:transparent;box-shadow:0 0 12px rgba(61,220,151,.4)}
+.wd.part i{background:linear-gradient(135deg,var(--a1),var(--a2));border-color:transparent}
+.wd.off i{border-style:dashed;border-color:#2a2a40;opacity:.6}
+.wd.miss i{border-color:#5a2a3a;background:rgba(255,61,110,.08)}
+.wd.today span{color:var(--a1)}
+.wd.today i{outline:2px solid rgba(255,138,31,.5);outline-offset:2px}
+.links{display:flex;justify-content:center;gap:22px;margin-top:6px}
+.links .undo{margin:12px 0 0}
+.undo.danger{color:#ff6b7f}
+.daypick{display:flex;gap:6px}
+.dp{flex:1;padding:10px 0;border-radius:12px;border:1px solid var(--line);background:var(--card2);color:var(--muted);font-weight:700;font-size:13px;font-family:inherit}
+.dp.on{background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;border-color:transparent}
 </style>
 </head>
 <body>
@@ -154,20 +184,21 @@ const DEFAULT = {
   current: 'pushups',
   exercises: [{ id: 'pushups', name: 'Push-ups', sets: 16, reps: 25, rest: 120 }],
   log: {},              // { 'YYYY-MM-DD': { exerciseId: [ {t, r}, ... ] } }
-  settings: { sound: true, voice: true },
+  settings: { sound: true, voice: true, days: [1, 2, 3, 4, 5] },   // workout days: 0=Sun … 6=Sat
   rest: null            // { until: ms, ex: id }
 };
 const clone = o => JSON.parse(JSON.stringify(o));
+function normalize(s) {
+  const m = Object.assign(clone(DEFAULT), s);
+  m.settings = Object.assign(clone(DEFAULT.settings), s.settings || {});
+  if (!Array.isArray(m.exercises) || !m.exercises.length) m.exercises = clone(DEFAULT.exercises);
+  if (!Array.isArray(m.settings.days) || !m.settings.days.length) m.settings.days = [1, 2, 3, 4, 5];
+  if (!m.log || typeof m.log !== 'object') m.log = {};
+  if (!m.exercises.some(e => e.id === m.current)) m.current = m.exercises[0].id;
+  return m;
+}
 function load() {
-  try {
-    const s = JSON.parse(localStorage.getItem(KEY));
-    if (s && s.version === 1) {
-      const m = Object.assign(clone(DEFAULT), s);
-      m.settings = Object.assign(clone(DEFAULT.settings), s.settings || {});
-      if (!m.exercises || !m.exercises.length) m.exercises = clone(DEFAULT.exercises);
-      return m;
-    }
-  } catch (e) {}
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.version === 1) return normalize(s); } catch (e) {}
   return clone(DEFAULT);
 }
 let S = load();
@@ -185,6 +216,11 @@ const today = () => dkey(new Date());
 const ex = () => S.exercises.find(e => e.id === S.current) || S.exercises[0];
 const setsOn = (day, id) => (S.log[day] && S.log[day][id]) || [];
 const repsOn = (day, id) => setsOn(day, id).reduce((a, s) => a + s.r, 0);
+const isWork = d => S.settings.days.includes(d.getDay());
+const WN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WFULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const APP_VERSION = 2;
+let nextReps = null, anywayDay = null;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
 let toastT;
@@ -224,7 +260,7 @@ function doneSet() {
   S.log[d][e.id] = S.log[d][e.id] || [];
   const list = S.log[d][e.id];
   if (list.length >= e.sets) return;
-  list.push({ t: Date.now(), r: e.reps });
+  list.push({ t: Date.now(), r: nextReps || e.reps }); nextReps = null;
   beep(1046, .12);
   if (list.length >= e.sets) {
     S.rest = null; save(); render(); celebrate();
@@ -242,6 +278,10 @@ function restWords(sec) {
 }
 function addRest(sec) { if (!S.rest) return; S.rest.until += sec * 1000; save(); render(); }
 function skipRest() { if (!S.rest) return; unlockAudio(); S.rest = null; save(); render(); goBeeps(); speak(`Set ${setsOn(today(), ex().id).length + 1}. Go!`); }
+function resetToday() {
+  if (!confirm("Delete ALL of today's progress? This cannot be undone.")) return;
+  delete S.log[today()]; S.rest = null; nextReps = null; save(); render(); toast("Today's progress deleted");
+}
 function undo() {
   const e = ex(), list = setsOn(today(), e.id);
   if (!list.length) return;
@@ -256,8 +296,8 @@ setInterval(() => {
   if (!S.rest) return;
   const left = S.rest.until - Date.now();
   if (left <= 0) {
-    S.rest = null; save(); render();
-    goBeeps(); speak(`Set ${setsOn(today(), ex().id).length + 1}. Go!`);
+    const rid = S.rest.ex; S.rest = null; save(); render();
+    goBeeps(); speak(`Set ${setsOn(today(), rid).length + 1}. Go!`);
     return;
   }
   if (left <= 10000 && !announced10) { announced10 = true; beep(740, .1); speak('Ten seconds'); }
@@ -296,38 +336,69 @@ function header() {
   return `<div class="top"><div class="brand">Push <b>${ex().sets * ex().reps}</b></div><div class="date">${ds}</div></div>${chips}`;
 }
 
+function weekDots() {
+  // Monday-start week; shows each scheduled day as a dot
+  const now = new Date(), mon = addDays(now, -((now.getDay() + 6) % 7));
+  let done = 0, planned = 0, dots = '';
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(mon, i), k = dkey(d), r = repsOn(k, ex().id), work = isWork(d), full = setsOn(k, ex().id).length >= ex().sets;
+    if (work) planned++;
+    if (work && full) done++;
+    const cls = full ? 'full' : r ? 'part' : (!work ? 'off' : (d < now && k !== today() ? 'miss' : ''));
+    dots += `<div class="wd ${cls} ${k === today() ? 'today' : ''}"><i></i><span>${WN[d.getDay()][0]}</span></div>`;
+  }
+  return { dots, done, planned };
+}
 function viewToday() {
   const e = ex(), d = today(), list = setsOn(d, e.id), n = list.length;
   const total = e.sets * e.reps, reps = repsOn(d, e.id), complete = n >= e.sets;
   const resting = S.rest && S.rest.ex === e.id;
+  const now = new Date(), restDay = !isWork(now) && n === 0 && anywayDay !== d;
   let cells = '';
   for (let i = 0; i < e.sets; i++) {
     const cls = i < n ? 'done' : (i === n && !complete ? 'now' : '');
-    cells += `<div class="cell ${cls}">${i < n ? '✓' : i + 1}</div>`;
+    const short = i < n && list[i].r !== e.reps;
+    cells += `<div class="cell ${cls}">${i < n ? (short ? list[i].r : '✓') : i + 1}</div>`;
   }
   const cols = e.sets <= 8 ? e.sets : (e.sets <= 16 ? 8 : 10);
+  const r = nextReps || e.reps;
   let action;
-  if (complete) {
-    action = `<div class="done-card"><h2>🏆 ${reps} done!</h2><p>All ${e.sets} sets of ${esc(e.name)} finished today. See you tomorrow.</p></div>`;
+  if (restDay) {
+    action = `<div class="restday"><div class="zz">😴</div><h2>Rest day</h2><p>${WFULL[now.getDay()]} is a day off. Muscles grow while resting. See you on ${WFULL[nextWorkDay(now).getDay()]}!</p>
+      <button class="btn" data-act="anyway">Train anyway</button></div>`;
+  } else if (complete) {
+    action = `<div class="done-card"><h2>🏆 ${reps} done!</h2><p>All ${e.sets} sets of ${esc(e.name)} finished today.${!isWork(now) ? ' Bonus day!' : ''} See you ${isWork(addDays(now, 1)) ? 'tomorrow' : 'on ' + WFULL[nextWorkDay(now).getDay()]}.</p></div>`;
   } else if (resting) {
     action = `<div class="rest">
       <div class="rr">${ring(118, 10, 1, 'restring', ['#3ddc97', '#1fb5ff'])}<div class="t"><div><div id="restt">${fmt(S.rest.until - Date.now())}</div><span>REST</span></div></div></div>
       <div class="side"><div class="nx">Next: <b>Set ${n + 1}</b> · ${e.reps} reps</div>
         <div class="row"><button class="btn" data-act="add30">+30s</button><button class="btn go" data-act="skip">Start now</button></div></div></div>`;
   } else {
-    action = `<button class="big" data-act="done">Set ${n + 1} done ✓<small>${e.reps} ${esc(e.name.toLowerCase())}</small></button>`;
+    action = `<div class="stepper"><span>Reps this set</span><div class="sp"><button data-act="minus" aria-label="fewer">−</button><b>${r}</b><button data-act="plus" aria-label="more">+</button></div></div>
+      <button class="big" data-act="done">Set ${n + 1} done ✓<small>${r} ${esc(e.name.toLowerCase())}</small></button>`;
   }
+  // finish-time estimate
+  let eta = '';
+  if (n > 0 && !complete) {
+    const ts = list.map(x => x.t), per = n > 1 ? (ts[n - 1] - ts[0]) / (n - 1) : (e.rest + 60) * 1000;
+    const fin = new Date(ts[n - 1] + per * (e.sets - n));
+    eta = `<div class="eta">⏱️ At this pace you'll finish around <b>${fin.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</b></div>`;
+  }
+  const wk = weekDots();
   return header() + `
     <div class="hero">
       <svg class="fig" id="fig" viewBox="0 0 320 190"></svg>
-      <div class="stat"><div class="n">${reps}</div><div class="of">of ${total} · set ${Math.min(n + (complete ? 0 : 1), e.sets)}/${e.sets}</div></div>
+      <div class="stat"><div class="n">${reps}</div><div class="of">${restDay ? 'day off · goal ' + total : `of ${total} · set ${Math.min(n + (complete ? 0 : 1), e.sets)}/${e.sets}`}</div></div>
       <div class="ringwrap">${ring(64, 7, reps / total, 'dayring')}<div class="pct">${Math.round(100 * reps / total)}%</div></div>
-      <div class="mode" id="mode">${complete ? 'Done' : resting ? 'Resting' : 'Your turn'}</div>
+      <div class="mode" id="mode">${restDay ? 'Rest day' : complete ? 'Done' : resting ? 'Resting' : !isWork(now) ? 'Bonus day' : 'Your turn'}</div>
     </div>
-    <div class="grid" style="grid-template-columns:repeat(${cols},1fr)">${cells}</div>
+    ${restDay ? '' : `<div class="grid" style="grid-template-columns:repeat(${cols},1fr)">${cells}</div>`}
     <div class="action">${action}</div>
-    ${n ? `<button class="undo" data-act="undo">Undo last set</button>` : ''}`;
+    ${eta}
+    <div class="week"><div class="wl"><b>This week</b><span>${wk.done}/${wk.planned} days</span></div><div class="wds">${wk.dots}</div></div>
+    ${n ? `<div class="links"><button class="undo" data-act="undo">Undo last set</button><button class="undo danger" data-act="resettoday">Delete today's progress</button></div>` : ''}`;
 }
+function nextWorkDay(d) { for (let i = 1; i <= 7; i++) { const x = addDays(d, i); if (isWork(x)) return x; } return addDays(d, 1); }
 
 function updateRest(left) {
   const t = $('#restt'), c = $('#restring');
@@ -354,14 +425,28 @@ function viewHistory() {
   const best = days.reduce((a, k) => Math.max(a, repsOn(k, e.id)), 0);
   const full = k => repsOn(k, e.id) >= target;
   // current & longest streak (full-target days)
+  // streaks count scheduled days only: days off never break a streak, extra workouts on days off still count
+  const firstKey = days[0];
+  const parse = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
   let streak = 0, cur = new Date(now);
   if (!full(dkey(cur))) cur = addDays(cur, -1);
-  while (full(dkey(cur))) { streak++; cur = addDays(cur, -1); }
-  let longest = 0, run = 0, prev = null;
-  days.forEach(k => { if (!full(k)) { run = 0; prev = null; return; } const [y, m, d] = k.split('-').map(Number); const dt = new Date(y, m - 1, d); run = (prev && dkey(addDays(prev, 1)) === k) ? run + 1 : 1; prev = dt; longest = Math.max(longest, run); });
+  for (let i = 0; i < 1500 && firstKey && dkey(cur) >= firstKey; i++, cur = addDays(cur, -1)) {
+    if (full(dkey(cur))) streak++; else if (isWork(cur)) break;
+  }
+  let longest = 0, run = 0;
+  if (firstKey) for (let d = parse(firstKey); d <= now; d = addDays(d, 1)) {
+    const k = dkey(d);
+    if (full(k)) { run++; longest = Math.max(longest, run); } else if (isWork(d) && k !== today()) run = 0;
+  }
   // consistency & weekly comparison
-  let active30 = 0, full30 = 0, wk = 0, lwk = 0;
-  for (let i = 0; i < 30; i++) { const k = dkey(addDays(now, -i)); if (setsOn(k, e.id).length) active30++; if (full(k)) full30++; }
+  let active30 = 0, full30 = 0, sched30 = 0, bonus30 = 0, wk = 0, lwk = 0;
+  for (let i = 0; i < 30; i++) {
+    const d = addDays(now, -i), k = dkey(d), did = setsOn(k, e.id).length > 0;
+    if (firstKey && k < firstKey) break;
+    if (isWork(d)) { if (i > 0 || did) { sched30++; if (did) active30++; if (full(k)) full30++; } }
+    else if (did) bonus30++;
+  }
+  const consPct = sched30 ? Math.round(100 * active30 / sched30) : 0;
   for (let i = 0; i < 7; i++) { wk += repsOn(dkey(addDays(now, -i)), e.id); lwk += repsOn(dkey(addDays(now, -7 - i)), e.id); }
   const change = lwk ? Math.round(100 * (wk - lwk) / lwk) : null;
   // pace, duration, usual time
@@ -376,16 +461,16 @@ function viewHistory() {
   const todayS = dayStats(today(), e.id);
   // weekday strength
   const wd = [0, 0, 0, 0, 0, 0, 0], wdn = [0, 0, 0, 0, 0, 0, 0];
-  for (let i = 0; i < 56; i++) { const d = addDays(now, -i); wdn[d.getDay()]++; if (setsOn(dkey(d), e.id).length) wd[d.getDay()]++; }
+  for (let i = 1; i < 56; i++) { const d = addDays(now, -i); if (firstKey && dkey(d) < firstKey) break; if (!isWork(d)) continue; wdn[d.getDay()]++; if (setsOn(dkey(d), e.id).length) wd[d.getDay()]++; }
   const wnames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  let weakest = null; if (days.length >= 10) { let lo = 2; wd.forEach((v, i) => { const r = v / wdn[i]; if (r < lo) { lo = r; weakest = i; } }); }
+  let weakest = null; if (days.length >= 10) { let lo = 0.85; wd.forEach((v, i) => { if (wdn[i] < 3) return; const r = v / wdn[i]; if (r < lo) { lo = r; weakest = i; } }); }
 
   // 7-day bar chart
   const W = 320, Hh = 150, bw = 30, gap = (W - 7 * bw) / 8;
   let bars = '';
   for (let i = 6; i >= 0; i--) {
     const d = addDays(now, -i), r = repsOn(dkey(d), e.id), h = Math.max(3, 110 * Math.min(1.1, r / target) / 1.1), x = gap + (6 - i) * (bw + gap);
-    bars += `<rect x="${x}" y="${125 - h}" width="${bw}" height="${h}" rx="8" fill="${r >= target ? 'url(#gOk)' : r ? 'url(#gA)' : '#2a2a40'}"/>
+    bars += `<rect x="${x}" y="${125 - h}" width="${bw}" height="${h}" rx="8" fill="${r >= target ? 'url(#gOk)' : r ? 'url(#gA)' : '#2a2a40'}"/>${!r && !isWork(d) ? `<text x="${x + bw / 2}" y="112" text-anchor="middle" fill="#6f6f88" font-size="10" font-weight="700">OFF</text>` : ''}
       <text x="${x + bw / 2}" y="143" text-anchor="middle" fill="${i === 0 ? '#fff' : '#9a9ab3'}" font-size="11" font-weight="700">${i === 0 ? 'Today' : wnames[d.getDay()]}</text>
       ${r ? `<text x="${x + bw / 2}" y="${118 - h}" text-anchor="middle" fill="#f4f4fa" font-size="10" font-weight="700">${r}</text>` : ''}`;
   }
@@ -403,19 +488,21 @@ function viewHistory() {
   for (let w = 0; w < weeks; w++) for (let d = 0; d < 7; d++) {
     const dt = addDays(first, w * 7 + d); if (dt > now) continue;
     const r = repsOn(dkey(dt), e.id), f = r / target;
-    const col = !r ? '#22223a' : f >= 1 ? '#3ddc97' : f >= .66 ? '#ff6a3d' : f >= .33 ? '#ff8a1f' : '#7a4a2a';
+    const before = !firstKey || dkey(dt) < firstKey;
+    const col = !r ? (before || !isWork(dt) ? '#1a1a2c' : (dkey(dt) === today() ? '#22223a' : '#3a2030')) : f >= 1 ? '#3ddc97' : f >= .66 ? '#ff6a3d' : f >= .33 ? '#ff8a1f' : '#7a4a2a';
     cells += `<rect x="${w * 19}" y="${d * 19}" width="15" height="15" rx="4" fill="${col}"${dkey(dt) === today() ? ' stroke="#fff" stroke-width="1.5"' : ''}/>`;
   }
   const heat = `<svg viewBox="-2 -2 ${weeks * 19 + 2} ${7 * 19 + 2}" style="width:100%;display:block">${cells}</svg>
-    <div class="legend"><span><i style="background:#22223a"></i>Rest</span><span><i style="background:#7a4a2a"></i>Some</span><span><i style="background:#ff8a1f"></i>⅓+</span><span><i style="background:#ff6a3d"></i>⅔+</span><span><i style="background:#3ddc97"></i>Goal</span></div>`;
+    <div class="legend"><span><i style="background:#1a1a2c"></i>Off</span><span><i style="background:#3a2030"></i>Missed</span><span><i style="background:#7a4a2a"></i>Some</span><span><i style="background:#ff8a1f"></i>⅓+</span><span><i style="background:#ff6a3d"></i>⅔+</span><span><i style="background:#3ddc97"></i>Goal</span></div>`;
 
   // insight sentences
   const tips = [];
   if (streak >= 2) tips.push(`🔥 ${streak} goal days in a row. Don't break the chain today!`);
-  if (change !== null) tips.push(change >= 0 ? `📈 ${change}% more reps than the previous 7 days.` : `📉 ${-change}% fewer reps than the previous 7 days. One good day fixes it.`);
+  if (change !== null && change !== 0) tips.push(change > 0 ? `📈 ${change}% more reps than the previous 7 days.` : `📉 ${-change}% fewer reps than the previous 7 days. One good day fixes it.`);
   if (avgGap) tips.push(`⏱️ Average time between sets: ${fmt(avgGap)} (rest is set to ${fmt(e.rest * 1000)}).`);
   if (usual !== null) tips.push(`🕖 You usually start around ${usualTxt}. Training at the same time builds the habit.`);
-  if (weakest !== null) tips.push(`📅 ${wnames[weakest]} is your most-missed day. Plan for it.`);
+  if (weakest !== null) tips.push(`📅 ${WFULL[weakest]} is your most-missed workout day. Plan for it.`);
+  if (bonus30) tips.push(`⭐ ${bonus30} bonus workout${bonus30 > 1 ? 's' : ''} on days off this month.`);
   if (fastest) tips.push(`⚡ Fastest full ${target}: ${fmtDur(fastest)}.`);
   if (!tips.length) tips.push('Finish a few workouts and personal insights will appear here.');
 
@@ -432,9 +519,9 @@ function viewHistory() {
       <div class="sc"><div class="v">${lifetime >= 10000 ? (lifetime / 1000).toFixed(1) + 'k' : lifetime}</div><div class="l">all-time reps</div></div>
     </div>
     <div class="consist">
-      <div class="cring">${ring(96, 10, active30 / 30, 'cons', ['#1fb5ff', '#3ddc97'])}<div class="pct"><b>${Math.round(100 * active30 / 30)}%</b><span>30-DAY</span></div></div>
-      <div class="ctext"><h3>Consistency</h3><p>Trained <b>${active30}</b> of the last 30 days. Hit the full goal on <b>${full30}</b>.</p>
-      <p>This week: <b>${wk}</b> reps${change !== null ? ` <span class="${change >= 0 ? 'up' : 'down'}">${change >= 0 ? '▲' : '▼'} ${Math.abs(change)}%</span>` : ''}</p></div>
+      <div class="cring">${ring(96, 10, consPct / 100, 'cons', ['#1fb5ff', '#3ddc97'])}<div class="pct"><b>${consPct}%</b><span>30-DAY</span></div></div>
+      <div class="ctext"><h3>Consistency</h3><p>Trained on <b>${active30}</b> of <b>${sched30}</b> workout days. Full goal on <b>${full30}</b>.</p>
+      <p>Last 7 days: <b>${wk}</b> reps${change !== null ? ` <span class="${change >= 0 ? 'up' : 'down'}">${change >= 0 ? '▲' : '▼'} ${Math.abs(change)}%</span>` : ''}</p></div>
     </div>
     <div class="section">Last 7 days</div><div class="panel">${chart}</div>
     <div class="section">Insights</div><div class="panel tips">${tips.map(t => `<div class="tip">${t}</div>`).join('')}</div>
@@ -462,6 +549,9 @@ function viewSettings() {
       ${S.exercises.length > 1 ? `<button class="btn danger" style="margin-top:10px;width:100%" data-act="delex">Remove ${esc(e.name)}</button>` : ''}
     </div>`).join('')}
     <button class="btn" style="width:100%" data-act="addex">+ Add another exercise</button>
+    <div class="section">Workout days</div>
+    <div class="set"><div class="daypick">${[1, 2, 3, 4, 5, 6, 0].map(i => `<button class="dp ${S.settings.days.includes(i) ? 'on' : ''}" data-day="${i}">${WN[i]}</button>`).join('')}</div>
+      <div class="sub" style="margin-top:8px">Days off show a rest screen and never break the streak. Training on a day off counts as a bonus.</div></div>
     <div class="section">Sound</div>
     <div class="set">
       <label>Beeps <input class="tog" type="checkbox" data-s="sound" ${S.settings.sound ? 'checked' : ''}></label>
@@ -475,8 +565,8 @@ function viewSettings() {
       <input type="file" id="importfile" accept="application/json,.json" style="display:none">
     </div>
     <div class="section">Danger zone</div>
-    <div class="set"><button class="btn danger" style="width:100%" data-act="resettoday">Clear today's sets</button></div>
-    <div class="sub" style="text-align:center;margin:16px 0">Push 400 · works offline</div>`;
+    <div class="set"><button class="btn danger" style="width:100%" data-act="resettoday">Delete today's progress</button></div>
+    <div class="sub" style="text-align:center;margin:16px 0">Push 400 · version ${APP_VERSION} · works offline</div>`;
 }
 
 function bind() {
@@ -487,6 +577,8 @@ function bind() {
     else if (a === 'add30') addRest(30);
     else if (a === 'skip') skipRest();
     else if (a === 'undo') undo();
+    else if (a === 'minus' || a === 'plus') { const cur = nextReps || ex().reps; nextReps = Math.max(1, Math.min(500, cur + (a === 'plus' ? 1 : -1))); render(); }
+    else if (a === 'anyway') { anywayDay = today(); render(); }
     else if (a === 'addex') {
       const id = 'ex' + Date.now();
       S.exercises.push({ id, name: 'Squats', sets: 4, reps: 20, rest: 90 });
@@ -500,8 +592,7 @@ function bind() {
     } else if (a === 'export') exportData();
     else if (a === 'import') $('#importfile').click();
     else if (a === 'resettoday') {
-      if (!confirm("Clear all of today's sets?")) return;
-      delete S.log[today()]; S.rest = null; save(); render(); toast('Today cleared');
+      resetToday();
     }
   });
   document.querySelectorAll('[data-eid] input').forEach(inp => inp.onchange = () => {
@@ -510,6 +601,11 @@ function bind() {
     else { const v = parseInt(inp.value, 10); const lim = { sets: [1, 50], reps: [1, 500], rest: [0, 900] }[f]; if (!isNaN(v)) e[f] = Math.max(lim[0], Math.min(lim[1], v)); }
     save(); render(); toast('Saved');
   });
+  document.querySelectorAll('[data-day]').forEach(b => b.onclick = () => {
+    const d = +b.dataset.day, set = new Set(S.settings.days);
+    if (set.has(d)) { if (set.size === 1) { toast('Keep at least one workout day'); return; } set.delete(d); } else set.add(d);
+    S.settings.days = [...set].sort(); save(); render();
+  });
   document.querySelectorAll('[data-s]').forEach(inp => inp.onchange = () => { S.settings[inp.dataset.s] = inp.checked; save(); if (inp.checked) { unlockAudio(); beep(880, .12); } });
   const f = $('#importfile');
   if (f) f.onchange = async () => {
@@ -517,7 +613,7 @@ function bind() {
       const data = JSON.parse(await f.files[0].text());
       if (!data || data.version !== 1 || !data.log) throw 0;
       if (!confirm('Replace everything on this phone with this backup?')) return;
-      S = Object.assign(clone(DEFAULT), data); S.rest = null; save(); render(); toast('Backup restored');
+      S = normalize(data); S.rest = null; save(); render(); toast('Backup restored');
     } catch (e) { toast('That file is not a Push 400 backup'); }
   };
 }
@@ -578,7 +674,8 @@ let sparks = [], lastBottom = false;
 function frame(now) {
   rafId = 0;
   if (!figEls || !document.body.contains(figEls.body)) { figEls = null; return; }
-  const e = ex(), done = setsOn(today(), e.id).length >= e.sets, resting = S.rest && S.rest.ex === e.id;
+  const e = ex(), n0 = setsOn(today(), e.id).length, done = n0 >= e.sets;
+  const resting = (S.rest && S.rest.ex === e.id) || (!isWork(new Date()) && n0 === 0 && anywayDay !== today());
   const t = (now - t0) / 1000;
   let p;
   if (done) p = 0.02 + 0.02 * Math.sin(t * 1.6);
@@ -626,7 +723,8 @@ document.addEventListener('visibilitychange', () => {
 document.addEventListener('touchstart', unlockAudio, { passive: true, once: true });
 let lastDay = today();
 setInterval(() => { if (today() !== lastDay) { lastDay = today(); S.rest = null; save(); render(); } }, 30000);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+try { const v = +localStorage.getItem('push400.ver'); if (v && v < APP_VERSION) setTimeout(() => toast('✨ App updated'), 600); localStorage.setItem('push400.ver', APP_VERSION); } catch (e) {}
 render();
 </script>
 </body>
