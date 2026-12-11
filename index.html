@@ -231,7 +231,7 @@ const repsOn = (day, id) => setsOn(day, id).reduce((a, s) => a + s.r, 0);
 const isWork = d => S.settings.days.includes(d.getDay());
 const WN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WFULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const APP_VERSION = 3;
+const APP_VERSION = 4;
 let nextReps = null, anywayDay = null, lastActive = Date.now(), endSheet = false, endReps = 0;
 const isEnded = (k, id) => !!(S.ended[k] && S.ended[k][id]);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -262,15 +262,15 @@ let voices = [];
 function loadVoices() { try { voices = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)); } catch (e) { voices = []; } }
 if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = () => { loadVoices(); if (tab === 'settings') render(); }; }
 function maleVoices() { return voices.filter(v => MALE.some(n => v.name.startsWith(n))); }
+// normal iPhone voice unless a specific one is chosen in Settings
 function pickVoice() {
   if (S.settings.voiceName) { const v = voices.find(x => x.name === S.settings.voiceName); if (v) return v; }
-  for (const n of MALE) { const v = voices.find(x => x.name.startsWith(n) && /enhanced|premium/i.test(x.name)) || voices.find(x => x.name.startsWith(n)); if (v) return v; }
-  return voices.find(v => /\bmale\b/i.test(v.name)) || null;
+  return null;
 }
 function utter(text, hype) {
   const u = new SpeechSynthesisUtterance(text), v = pickVoice();
-  if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-GB';
-  u.pitch = hype ? 0.75 : 0.55; u.rate = hype ? 1.08 : 0.9; u.volume = 1;
+  if (v) { u.voice = v; u.lang = v.lang; }
+  u.pitch = 1; u.rate = 1; u.volume = 1;
   return u;
 }
 function speak(text) {
@@ -278,8 +278,7 @@ function speak(text) {
   try { speechSynthesis.cancel(); speechSynthesis.speak(utter(text, false)); } catch (e) {}
 }
 // gym-style hype shouts while he is doing a set
-const HYPE = ['Light weight, baby!', 'Yeah buddy!', 'Ain\'t nothing but a peanut!', 'Light weight!', 'Come on, push!', 'Chest to the floor, soldier!',
-  'Nothing to it!', 'Keep going! Strong!', 'One more! One more!', 'That\'s it! Lock it in!', 'Everybody wants to be strong. Nobody wants to do the work. You do the work!', 'Yeah! Light weight!'];
+const HYPE = ['Lightweight!'];
 let lastHype = Date.now(), nextHypeGap = 9000, lastLine = -1;
 function hypeTick() {
   if (!S.settings.hype || !('speechSynthesis' in window) || document.visibilityState !== 'visible') return;
@@ -636,9 +635,9 @@ function viewSettings() {
     <div class="set">
       <label>Beeps <input class="tog" type="checkbox" data-s="sound" ${S.settings.sound ? 'checked' : ''}></label>
       <label>Voice coach <input class="tog" type="checkbox" data-s="voice" ${S.settings.voice ? 'checked' : ''}></label>
-      <label>Coach voice <select id="voicesel"><option value="">Deep (automatic)</option>${(maleVoices().length ? maleVoices() : voices).map(v => `<option value="${esc(v.name)}" ${v.name === S.settings.voiceName ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>
+      <label>Coach voice <select id="voicesel"><option value="">Normal (iPhone default)</option>${voices.map(v => `<option value="${esc(v.name)}" ${v.name === S.settings.voiceName ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>
       <label>Gym hype shouts <input class="tog" type="checkbox" data-s="hype" ${S.settings.hype ? 'checked' : ''}></label>
-      <div class="sub">Shouts like "Light weight, baby!" during sets. They stop during rest and after 3 minutes with no taps.</div>
+      <div class="sub">Shouts "Lightweight!" during sets. They stop during rest and after 3 minutes with no taps.</div>
       <div class="row" style="margin-top:10px"><button class="btn" data-act="testvoice">Test coach</button><button class="btn" data-act="testhype">Test hype</button></div>
       <div class="sub">If you hear nothing, turn the iPhone's silent switch off and raise the volume.</div>
     </div>
@@ -669,7 +668,7 @@ function bind() {
     else if (a === 'endok') confirmEnd();
     else if (a === 'resume') resumeWorkout();
     else if (a === 'testvoice') { unlockAudio(); speak('Set nine. Go!'); }
-    else if (a === 'testhype') { unlockAudio(); try { speechSynthesis.cancel(); speechSynthesis.speak(utter('Light weight, baby! Yeah buddy!', true)); } catch (e) {} }
+    else if (a === 'testhype') { unlockAudio(); try { speechSynthesis.cancel(); speechSynthesis.speak(utter('Lightweight!', true)); } catch (e) {} }
     else if (a === 'addex') {
       const id = 'ex' + Date.now();
       S.exercises.push({ id, name: 'Squats', sets: 4, reps: 20, rest: 90 });
