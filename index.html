@@ -231,7 +231,7 @@ const repsOn = (day, id) => setsOn(day, id).reduce((a, s) => a + s.r, 0);
 const isWork = d => S.settings.days.includes(d.getDay());
 const WN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WFULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const APP_VERSION = 6;
+const APP_VERSION = 7;
 let nextReps = null, anywayDay = null, lastActive = Date.now(), endSheet = false, endReps = 0;
 const isEnded = (k, id) => !!(S.ended[k] && S.ended[k][id]);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -256,14 +256,39 @@ function beep(freq = 880, dur = .18, when = 0) {
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + dur + 0.05);
 }
-let clipBuf = null, clipTimer = 0;
+/* Hype clip. iPhone blocks sound that starts from a timer unless the audio was first started by a tap,
+   so the clip is "unlocked" silently on the first tap and later replayed from the timer.
+   It plays as media, so it also works when the silent switch is on. Web Audio is the fallback. */
+let clipBuf = null, clipTimer = 0, clipOK = null;           // clipOK: null = unknown, true = file found, false = missing
+const clipEl = new Audio('lightweight.mp3');
+clipEl.preload = 'auto'; clipEl.setAttribute('playsinline', '');
+clipEl.addEventListener('canplaythrough', () => { clipOK = true; });
+clipEl.addEventListener('error', () => { clipOK = false; });
+let clipUnlocked = false, clipUnlocking = false;
+function unlockClip() {
+  if (clipUnlocked || clipUnlocking) return;
+  clipUnlocking = true; clipEl.muted = true;
+  const p = clipEl.play();
+  const done = ok => { clipEl.pause(); clipEl.currentTime = 0; clipEl.muted = false; clipUnlocking = false; if (ok) clipUnlocked = true; };
+  if (p && p.then) p.then(() => done(true)).catch(() => done(false)); else done(true);
+}
 function loadClip() {
   if (clipBuf || !ac) return;
-  fetch('lightweight.mp3').then(r => r.arrayBuffer()).then(b => new Promise((ok, no) => ac.decodeAudioData(b, ok, no))).then(buf => { clipBuf = buf; }).catch(() => {});
+  fetch('lightweight.mp3').then(r => { if (!r.ok) { clipOK = false; throw 0; } clipOK = true; return r.arrayBuffer(); })
+    .then(b => new Promise((ok, no) => ac.decodeAudioData(b, ok, no))).then(buf => { clipBuf = buf; }).catch(() => {});
+}
+function playClipWebAudio() {
+  if (!ac || !clipBuf) return false;
+  try { if (ac.state !== 'running') ac.resume(); const src = ac.createBufferSource(); src.buffer = clipBuf; src.connect(ac.destination); src.start(); return true; } catch (e) { return false; }
 }
 function playClip(force) {
-  if ((!S.settings.clip && !force) || !ac || !clipBuf) return;
-  try { const src = ac.createBufferSource(), g = ac.createGain(); g.gain.value = 1; src.buffer = clipBuf; src.connect(g); g.connect(ac.destination); src.start(); } catch (e) {}
+  if (!S.settings.clip && !force) return;
+  try { if ('speechSynthesis' in window && speechSynthesis.speaking) { setTimeout(() => playClip(force), 400); return; } } catch (e) {}
+  try {
+    clipEl.muted = false; clipEl.currentTime = 0; clipEl.volume = 1;
+    const p = clipEl.play();
+    if (p && p.catch) p.catch(() => { if (!playClipWebAudio() && force) toast(clipOK === false ? 'lightweight.mp3 is missing on GitHub' : 'iPhone blocked the sound. Tap the screen once, then try again.'); });
+  } catch (e) { playClipWebAudio(); }
 }
 // "Yeah buddy! Lightweight!" 5 seconds after "Set N. Go!"
 function scheduleClip() { clearTimeout(clipTimer); if (S.settings.clip) clipTimer = setTimeout(playClip, 5000); }
@@ -665,7 +690,7 @@ function bind() {
     else if (a === 'endminus' || a === 'endplus') { endReps = Math.max(0, Math.min(ex().reps, endReps + (a === 'endplus' ? 1 : -1))); render(); }
     else if (a === 'endok') confirmEnd();
     else if (a === 'resume') resumeWorkout();
-    else if (a === 'testclip') { unlockAudio(); setTimeout(() => playClip(true), clipBuf ? 0 : 800); }
+    else if (a === 'testclip') { unlockAudio(); if (clipOK === false) toast('lightweight.mp3 is missing on GitHub. Upload it with exactly that name.'); playClip(true); }
     else if (a === 'testvoice') { unlockAudio(); speak('Set nine. Go!'); }
     else if (a === 'addex') {
       const id = 'ex' + Date.now();
@@ -811,11 +836,11 @@ document.addEventListener('visibilitychange', () => {
 });
 let speechUnlocked = false;
 document.addEventListener('touchstart', () => {
-  unlockAudio(); wake(); lastActive = Date.now();
+  unlockAudio(); unlockClip(); wake(); lastActive = Date.now();
   // iPhone only allows speech after the first tap: say an empty phrase once to unlock it
   if (!speechUnlocked && 'speechSynthesis' in window) { speechUnlocked = true; try { speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); } catch (e) {} }
 }, { passive: true });
-document.addEventListener('click', () => wake());
+document.addEventListener('click', () => { wake(); unlockClip(); });
 wake();   // keep the screen on from the moment the app opens
 let lastDay = today();
 setInterval(() => { if (today() !== lastDay) { lastDay = today(); S.rest = null; save(); render(); } }, 30000);
