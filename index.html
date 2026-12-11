@@ -163,6 +163,16 @@ body::before{content:"";position:fixed;inset:-20%;z-index:-1;background:
 .daypick{display:flex;gap:6px}
 .dp{flex:1;padding:10px 0;border-radius:12px;border:1px solid var(--line);background:var(--card2);color:var(--muted);font-weight:700;font-size:13px;font-family:inherit}
 .dp.on{background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;border-color:transparent}
+
+.endbtn{display:block;width:100%;margin-top:12px;padding:14px;border-radius:16px;border:1px solid rgba(255,107,127,.35);background:rgba(255,61,110,.08);color:#ff8a9a;font-size:16px;font-weight:700;font-family:inherit}
+.ended-card{text-align:center;padding:22px;border-radius:22px;background:linear-gradient(135deg,rgba(255,138,31,.16),rgba(255,61,110,.06));border:1px solid rgba(255,138,31,.4)}
+.ended-card h2{font-size:26px}.ended-card p{color:var(--muted);margin:6px 0 14px;line-height:1.4}
+.sheetbg{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;animation:fade .2s}
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:21;background:#17172a;border-top:1px solid rgba(255,255,255,.1);border-radius:26px 26px 0 0;padding:22px 18px calc(env(safe-area-inset-bottom) + 20px);animation:up .25s ease}
+@keyframes up{from{transform:translateY(100%)}}
+.sheet h3{font-size:22px}.sheet p{color:var(--muted);line-height:1.4;margin:8px 0 16px}
+.sheet .undo{display:block;margin:12px auto 0}
+.set select{background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px;font-size:15px;max-width:190px;font-family:inherit}
 </style>
 </head>
 <body>
@@ -184,8 +194,9 @@ const DEFAULT = {
   current: 'pushups',
   exercises: [{ id: 'pushups', name: 'Push-ups', sets: 16, reps: 25, rest: 120 }],
   log: {},              // { 'YYYY-MM-DD': { exerciseId: [ {t, r}, ... ] } }
-  settings: { sound: true, voice: true, days: [1, 2, 3, 4, 5] },   // workout days: 0=Sun … 6=Sat
-  rest: null            // { until: ms, ex: id }
+  settings: { sound: true, voice: true, hype: true, voiceName: '', days: [1, 2, 3, 4, 5] },   // workout days: 0=Sun … 6=Sat
+  rest: null,           // { until: ms, ex: id }
+  ended: {}             // { 'YYYY-MM-DD': { exerciseId: true } } workouts stopped early
 };
 const clone = o => JSON.parse(JSON.stringify(o));
 function normalize(s) {
@@ -194,6 +205,7 @@ function normalize(s) {
   if (!Array.isArray(m.exercises) || !m.exercises.length) m.exercises = clone(DEFAULT.exercises);
   if (!Array.isArray(m.settings.days) || !m.settings.days.length) m.settings.days = [1, 2, 3, 4, 5];
   if (!m.log || typeof m.log !== 'object') m.log = {};
+  if (!m.ended || typeof m.ended !== 'object') m.ended = {};
   if (!m.exercises.some(e => e.id === m.current)) m.current = m.exercises[0].id;
   return m;
 }
@@ -219,8 +231,9 @@ const repsOn = (day, id) => setsOn(day, id).reduce((a, s) => a + s.r, 0);
 const isWork = d => S.settings.days.includes(d.getDay());
 const WN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WFULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const APP_VERSION = 2;
-let nextReps = null, anywayDay = null;
+const APP_VERSION = 3;
+let nextReps = null, anywayDay = null, lastActive = Date.now(), endSheet = false, endReps = 0;
+const isEnded = (k, id) => !!(S.ended[k] && S.ended[k][id]);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
 let toastT;
@@ -243,18 +256,64 @@ function beep(freq = 880, dur = .18, when = 0) {
   o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + dur + 0.05);
 }
 function goBeeps() { beep(660, .15, 0); beep(660, .15, .35); beep(990, .45, .7); }
+// Deep male English voices found on iPhones (best first). Pitch is lowered for a calm, commanding tone.
+const MALE = ['Daniel', 'Arthur', 'Aaron', 'Rishi', 'Reed', 'Oliver', 'Gordon', 'Fred', 'Alex', 'Tom', 'Ralph', 'Albert', 'Google UK English Male'];
+let voices = [];
+function loadVoices() { try { voices = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)); } catch (e) { voices = []; } }
+if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = () => { loadVoices(); if (tab === 'settings') render(); }; }
+function maleVoices() { return voices.filter(v => MALE.some(n => v.name.startsWith(n))); }
+function pickVoice() {
+  if (S.settings.voiceName) { const v = voices.find(x => x.name === S.settings.voiceName); if (v) return v; }
+  for (const n of MALE) { const v = voices.find(x => x.name.startsWith(n) && /enhanced|premium/i.test(x.name)) || voices.find(x => x.name.startsWith(n)); if (v) return v; }
+  return voices.find(v => /\bmale\b/i.test(v.name)) || null;
+}
+function utter(text, hype) {
+  const u = new SpeechSynthesisUtterance(text), v = pickVoice();
+  if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-GB';
+  u.pitch = hype ? 0.75 : 0.55; u.rate = hype ? 1.08 : 0.9; u.volume = 1;
+  return u;
+}
 function speak(text) {
   if (!S.settings.voice || !('speechSynthesis' in window)) return;
-  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.rate = 1; speechSynthesis.speak(u); } catch (e) {}
+  try { speechSynthesis.cancel(); speechSynthesis.speak(utter(text, false)); } catch (e) {}
 }
-let wl = null;
+// gym-style hype shouts while he is doing a set
+const HYPE = ['Light weight, baby!', 'Yeah buddy!', 'Ain\'t nothing but a peanut!', 'Light weight!', 'Come on, push!', 'Chest to the floor, soldier!',
+  'Nothing to it!', 'Keep going! Strong!', 'One more! One more!', 'That\'s it! Lock it in!', 'Everybody wants to be strong. Nobody wants to do the work. You do the work!', 'Yeah! Light weight!'];
+let lastHype = Date.now(), nextHypeGap = 9000, lastLine = -1;
+function hypeTick() {
+  if (!S.settings.hype || !('speechSynthesis' in window) || document.visibilityState !== 'visible') return;
+  const e = ex(), d = today(), n = setsOn(d, e.id).length;
+  const active = tab === 'today' && n < e.sets && !isEnded(d, e.id) && !S.rest && !endSheet && (isWork(new Date()) || n > 0 || anywayDay === d);
+  // only while he is clearly mid-workout: stop shouting if nothing was tapped for 3 minutes
+  if (!active || Date.now() - lastActive > 180000) { lastHype = Date.now(); return; }
+  if (Date.now() - lastHype < nextHypeGap || speechSynthesis.speaking) return;
+  let i; do { i = Math.random() * HYPE.length | 0; } while (i === lastLine && HYPE.length > 1); lastLine = i;
+  try { speechSynthesis.speak(utter(HYPE[i], true)); } catch (err) {}
+  lastHype = Date.now(); nextHypeGap = 8000 + Math.random() * 9000;
+}
+setInterval(hypeTick, 1000);
+let wl = null, nsv = null;
+const NOSLEEP = 'data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMqbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlR0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAACAAAAAgAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAAAAABAAAAAAHMbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAgABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABd21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAATdzdGJsAAAAt3N0c2QAAAAAAAAAAQAAAKdhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAACAAIABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAALWF2Y0MBQsAK/+EAFmdCwAraJbARAAADAAEAAAMAAg8SJqABAARozjyAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAACnAAAApwAAAAGHN0dHMAAAAAAAAAAQAAAAIAAEAAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAIAAAABAAAAHHN0c3oAAAAAAAAAAAAAAAIAAAKSAAAACgAAABRzdGNvAAAAAAAAAAEAAANaAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2MC4xNi4xMDAAAAAIZnJlZQAAAqRtZGF0AAACegYF//923EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTEgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MToweDEgbWU9aGV4IHN1Ym1lPTIgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MCBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTAgOHg4ZGN0PTAgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9MCB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIHN0aXRjaGFibGU9MSBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MCB3ZWlnaHRwPTAga2V5aW50PTI1MCBrZXlpbnRfbWluPTEgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD0xMCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAQZYiEBn///w9FAAFPfyddeAAAAAZBmiAY8sA=';
 async function wake() {
-  try { if ('wakeLock' in navigator && !wl) { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; }); } } catch (e) {}
+  if (document.visibilityState !== 'visible') return;
+  try {
+    if ('wakeLock' in navigator) {
+      if (!wl) { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; }); }
+      return;
+    }
+  } catch (e) {}
+  // fallback: a tiny invisible muted video playing on loop keeps the screen awake
+  try {
+    if (!nsv) { nsv = document.createElement('video'); nsv.setAttribute('playsinline', ''); nsv.setAttribute('muted', ''); nsv.muted = true; nsv.loop = true; nsv.src = NOSLEEP;
+      nsv.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;bottom:0;left:0'; document.body.appendChild(nsv); }
+    if (nsv.paused) await nsv.play();
+  } catch (e) {}
 }
 
 /* ---------- actions ---------- */
 function doneSet() {
-  unlockAudio(); wake();
+  unlockAudio(); wake(); lastActive = Date.now();
   const e = ex(), d = today();
   S.log[d] = S.log[d] || {};
   S.log[d][e.id] = S.log[d][e.id] || [];
@@ -277,10 +336,20 @@ function restWords(sec) {
   return `${sec} seconds`;
 }
 function addRest(sec) { if (!S.rest) return; S.rest.until += sec * 1000; save(); render(); }
-function skipRest() { if (!S.rest) return; unlockAudio(); S.rest = null; save(); render(); goBeeps(); speak(`Set ${setsOn(today(), ex().id).length + 1}. Go!`); }
+function skipRest() { if (!S.rest) return; lastActive = Date.now(); unlockAudio(); S.rest = null; save(); render(); goBeeps(); speak(`Set ${setsOn(today(), ex().id).length + 1}. Go!`); }
+function openEnd() { endSheet = true; endReps = 0; render(); }
+function confirmEnd() {
+  const e = ex(), d = today();
+  if (endReps > 0) { S.log[d] = S.log[d] || {}; S.log[d][e.id] = S.log[d][e.id] || []; S.log[d][e.id].push({ t: Date.now(), r: endReps }); }
+  S.ended[d] = S.ended[d] || {}; S.ended[d][e.id] = true;
+  S.rest = null; endSheet = false; save(); render();
+  const r = repsOn(d, e.id);
+  speak(r ? `Workout ended. ${r} ${e.name} saved. Good work.` : 'Workout ended.');
+}
+function resumeWorkout() { const d = today(); if (S.ended[d]) delete S.ended[d][ex().id]; lastActive = Date.now(); save(); render(); }
 function resetToday() {
   if (!confirm("Delete ALL of today's progress? This cannot be undone.")) return;
-  delete S.log[today()]; S.rest = null; nextReps = null; save(); render(); toast("Today's progress deleted");
+  delete S.log[today()]; delete S.ended[today()]; S.rest = null; nextReps = null; save(); render(); toast("Today's progress deleted");
 }
 function undo() {
   const e = ex(), list = setsOn(today(), e.id);
@@ -353,7 +422,7 @@ function viewToday() {
   const e = ex(), d = today(), list = setsOn(d, e.id), n = list.length;
   const total = e.sets * e.reps, reps = repsOn(d, e.id), complete = n >= e.sets;
   const resting = S.rest && S.rest.ex === e.id;
-  const now = new Date(), restDay = !isWork(now) && n === 0 && anywayDay !== d;
+  const now = new Date(), ended = isEnded(d, e.id) && !complete, restDay = !isWork(now) && n === 0 && anywayDay !== d && !ended;
   let cells = '';
   for (let i = 0; i < e.sets; i++) {
     const cls = i < n ? 'done' : (i === n && !complete ? 'now' : '');
@@ -366,6 +435,9 @@ function viewToday() {
   if (restDay) {
     action = `<div class="restday"><div class="zz">😴</div><h2>Rest day</h2><p>${WFULL[now.getDay()]} is a day off. Muscles grow while resting. See you on ${WFULL[nextWorkDay(now).getDay()]}!</p>
       <button class="btn" data-act="anyway">Train anyway</button></div>`;
+  } else if (ended) {
+    action = `<div class="ended-card"><h2>💪 ${reps} ${esc(e.name.toLowerCase())}</h2><p>Workout ended early and saved. ${n} of ${e.sets} sets. Every rep counts.</p>
+      <button class="btn" data-act="resume">Resume workout</button></div>`;
   } else if (complete) {
     action = `<div class="done-card"><h2>🏆 ${reps} done!</h2><p>All ${e.sets} sets of ${esc(e.name)} finished today.${!isWork(now) ? ' Bonus day!' : ''} See you ${isWork(addDays(now, 1)) ? 'tomorrow' : 'on ' + WFULL[nextWorkDay(now).getDay()]}.</p></div>`;
   } else if (resting) {
@@ -379,7 +451,7 @@ function viewToday() {
   }
   // finish-time estimate
   let eta = '';
-  if (n > 0 && !complete) {
+  if (n > 0 && !complete && !ended) {
     const ts = list.map(x => x.t), per = n > 1 ? (ts[n - 1] - ts[0]) / (n - 1) : (e.rest + 60) * 1000;
     const fin = new Date(ts[n - 1] + per * (e.sets - n));
     eta = `<div class="eta">⏱️ At this pace you'll finish around <b>${fin.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</b></div>`;
@@ -390,13 +462,19 @@ function viewToday() {
       <svg class="fig" id="fig" viewBox="0 0 320 190"></svg>
       <div class="stat"><div class="n">${reps}</div><div class="of">${restDay ? 'day off · goal ' + total : `of ${total} · set ${Math.min(n + (complete ? 0 : 1), e.sets)}/${e.sets}`}</div></div>
       <div class="ringwrap">${ring(64, 7, reps / total, 'dayring')}<div class="pct">${Math.round(100 * reps / total)}%</div></div>
-      <div class="mode" id="mode">${restDay ? 'Rest day' : complete ? 'Done' : resting ? 'Resting' : !isWork(now) ? 'Bonus day' : 'Your turn'}</div>
+      <div class="mode" id="mode">${restDay ? 'Rest day' : complete ? 'Done' : ended ? 'Ended' : resting ? 'Resting' : !isWork(now) ? 'Bonus day' : 'Your turn'}</div>
     </div>
     ${restDay ? '' : `<div class="grid" style="grid-template-columns:repeat(${cols},1fr)">${cells}</div>`}
     <div class="action">${action}</div>
     ${eta}
     <div class="week"><div class="wl"><b>This week</b><span>${wk.done}/${wk.planned} days</span></div><div class="wds">${wk.dots}</div></div>
-    ${n ? `<div class="links"><button class="undo" data-act="undo">Undo last set</button><button class="undo danger" data-act="resettoday">Delete today's progress</button></div>` : ''}`;
+    ${!restDay && !complete && !ended ? `<button class="endbtn" data-act="end">■ End workout</button>` : ''}
+    ${n ? `<div class="links"><button class="undo" data-act="undo">Undo last set</button><button class="undo danger" data-act="resettoday">Delete today's progress</button></div>` : ''}
+    ${endSheet ? `<div class="sheetbg" data-act="endcancel"></div><div class="sheet">
+      <h3>End workout?</h3><p>Your ${n} finished set${n === 1 ? '' : 's'} (${reps} reps) are already saved. How many reps did you do in the set you stopped?</p>
+      <div class="stepper"><span>Unfinished set</span><div class="sp"><button data-act="endminus">−</button><b>${endReps}</b><button data-act="endplus">+</button></div></div>
+      <button class="big" data-act="endok">Save & end<small>${reps + endReps} ${esc(e.name.toLowerCase())} today</small></button>
+      <button class="undo" style="margin-top:12px" data-act="endcancel">Keep going</button></div>` : ''}`;
 }
 function nextWorkDay(d) { for (let i = 1; i <= 7; i++) { const x = addDays(d, i); if (isWork(x)) return x; } return addDays(d, 1); }
 
@@ -502,6 +580,8 @@ function viewHistory() {
   if (avgGap) tips.push(`⏱️ Average time between sets: ${fmt(avgGap)} (rest is set to ${fmt(e.rest * 1000)}).`);
   if (usual !== null) tips.push(`🕖 You usually start around ${usualTxt}. Training at the same time builds the habit.`);
   if (weakest !== null) tips.push(`📅 ${WFULL[weakest]} is your most-missed workout day. Plan for it.`);
+  const endedN = Object.keys(S.ended).filter(k => S.ended[k][e.id] && !full(k)).length;
+  if (endedN) tips.push(`🛑 Ended early on ${endedN} day${endedN > 1 ? 's' : ''}. Those reps still count.`);
   if (bonus30) tips.push(`⭐ ${bonus30} bonus workout${bonus30 > 1 ? 's' : ''} on days off this month.`);
   if (fastest) tips.push(`⚡ Fastest full ${target}: ${fmtDur(fastest)}.`);
   if (!tips.length) tips.push('Finish a few workouts and personal insights will appear here.');
@@ -556,6 +636,10 @@ function viewSettings() {
     <div class="set">
       <label>Beeps <input class="tog" type="checkbox" data-s="sound" ${S.settings.sound ? 'checked' : ''}></label>
       <label>Voice coach <input class="tog" type="checkbox" data-s="voice" ${S.settings.voice ? 'checked' : ''}></label>
+      <label>Coach voice <select id="voicesel"><option value="">Deep (automatic)</option>${(maleVoices().length ? maleVoices() : voices).map(v => `<option value="${esc(v.name)}" ${v.name === S.settings.voiceName ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>
+      <label>Gym hype shouts <input class="tog" type="checkbox" data-s="hype" ${S.settings.hype ? 'checked' : ''}></label>
+      <div class="sub">Shouts like "Light weight, baby!" during sets. They stop during rest and after 3 minutes with no taps.</div>
+      <div class="row" style="margin-top:10px"><button class="btn" data-act="testvoice">Test coach</button><button class="btn" data-act="testhype">Test hype</button></div>
       <div class="sub">If you hear nothing, turn the iPhone's silent switch off and raise the volume.</div>
     </div>
     <div class="section">Backup</div>
@@ -578,7 +662,14 @@ function bind() {
     else if (a === 'skip') skipRest();
     else if (a === 'undo') undo();
     else if (a === 'minus' || a === 'plus') { const cur = nextReps || ex().reps; nextReps = Math.max(1, Math.min(500, cur + (a === 'plus' ? 1 : -1))); render(); }
-    else if (a === 'anyway') { anywayDay = today(); render(); }
+    else if (a === 'anyway') { anywayDay = today(); lastActive = Date.now(); render(); }
+    else if (a === 'end') openEnd();
+    else if (a === 'endcancel') { endSheet = false; lastActive = Date.now(); render(); }
+    else if (a === 'endminus' || a === 'endplus') { endReps = Math.max(0, Math.min(ex().reps, endReps + (a === 'endplus' ? 1 : -1))); render(); }
+    else if (a === 'endok') confirmEnd();
+    else if (a === 'resume') resumeWorkout();
+    else if (a === 'testvoice') { unlockAudio(); speak('Set nine. Go!'); }
+    else if (a === 'testhype') { unlockAudio(); try { speechSynthesis.cancel(); speechSynthesis.speak(utter('Light weight, baby! Yeah buddy!', true)); } catch (e) {} }
     else if (a === 'addex') {
       const id = 'ex' + Date.now();
       S.exercises.push({ id, name: 'Squats', sets: 4, reps: 20, rest: 90 });
@@ -606,6 +697,8 @@ function bind() {
     if (set.has(d)) { if (set.size === 1) { toast('Keep at least one workout day'); return; } set.delete(d); } else set.add(d);
     S.settings.days = [...set].sort(); save(); render();
   });
+  const vs = document.getElementById('voicesel');
+  if (vs) vs.onchange = () => { S.settings.voiceName = vs.value; save(); speak('Set nine. Go!'); };
   document.querySelectorAll('[data-s]').forEach(inp => inp.onchange = () => { S.settings[inp.dataset.s] = inp.checked; save(); if (inp.checked) { unlockAudio(); beep(880, .12); } });
   const f = $('#importfile');
   if (f) f.onchange = async () => {
@@ -675,7 +768,7 @@ function frame(now) {
   rafId = 0;
   if (!figEls || !document.body.contains(figEls.body)) { figEls = null; return; }
   const e = ex(), n0 = setsOn(today(), e.id).length, done = n0 >= e.sets;
-  const resting = (S.rest && S.rest.ex === e.id) || (!isWork(new Date()) && n0 === 0 && anywayDay !== today());
+  const resting = (S.rest && S.rest.ex === e.id) || isEnded(today(), e.id) || (!isWork(new Date()) && n0 === 0 && anywayDay !== today());
   const t = (now - t0) / 1000;
   let p;
   if (done) p = 0.02 + 0.02 * Math.sin(t * 1.6);
@@ -715,12 +808,18 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     S = load();
     if (S.rest && S.rest.until < Date.now() - 1000) { S.rest = null; save(); }
-    const n = setsOn(today(), ex().id).length;
-    if (n > 0 && n < ex().sets) wake();
+    wake();
     render();
   }
 });
-document.addEventListener('touchstart', unlockAudio, { passive: true, once: true });
+let speechUnlocked = false;
+document.addEventListener('touchstart', () => {
+  unlockAudio(); wake(); lastActive = Date.now();
+  // iPhone only allows speech after the first tap: say an empty phrase once to unlock it
+  if (!speechUnlocked && 'speechSynthesis' in window) { speechUnlocked = true; try { speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); } catch (e) {} }
+}, { passive: true });
+document.addEventListener('click', () => wake());
+wake();   // keep the screen on from the moment the app opens
 let lastDay = today();
 setInterval(() => { if (today() !== lastDay) { lastDay = today(); S.rest = null; save(); render(); } }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
