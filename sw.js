@@ -1,6 +1,6 @@
-const CACHE = 'push400-v7';
+const CACHE = 'push400-v8';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
-const OPTIONAL = ['./lightweight.mp3'];   // never let a missing extra file break the whole app
+const OPTIONAL = ['./lightweight.mp3', './hooo.mp3', './lightweight2.mp3', './yup.mp3'];   // never let a missing extra file break the whole app
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))
     .then(() => Promise.all(OPTIONAL.map(u => c.add(new Request(u, { cache: 'reload' })).catch(() => {}))))));

@@ -231,7 +231,7 @@ const repsOn = (day, id) => setsOn(day, id).reduce((a, s) => a + s.r, 0);
 const isWork = d => S.settings.days.includes(d.getDay());
 const WN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WFULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 let nextReps = null, anywayDay = null, lastActive = Date.now(), endSheet = false, endReps = 0;
 const isEnded = (k, id) => !!(S.ended[k] && S.ended[k][id]);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -259,36 +259,49 @@ function beep(freq = 880, dur = .18, when = 0) {
 /* Hype clip. iPhone blocks sound that starts from a timer unless the audio was first started by a tap,
    so the clip is "unlocked" silently on the first tap and later replayed from the timer.
    It plays as media, so it also works when the silent switch is on. Web Audio is the fallback. */
-let clipBuf = null, clipTimer = 0, clipOK = null;           // clipOK: null = unknown, true = file found, false = missing
-const clipEl = new Audio('lightweight.mp3');
-clipEl.preload = 'auto'; clipEl.setAttribute('playsinline', '');
-clipEl.addEventListener('canplaythrough', () => { clipOK = true; });
-clipEl.addEventListener('error', () => { clipOK = false; });
-let clipUnlocked = false, clipUnlocking = false;
+// The hype clips. One is picked at random each time (never the same one twice in a row).
+const CLIPS = ['lightweight.mp3', 'hooo.mp3', 'lightweight2.mp3', 'yup.mp3'];
+let clipTimer = 0, lastClip = -1;
+const clips = CLIPS.map(src => {
+  const el = new Audio(src); el.preload = 'auto'; el.setAttribute('playsinline', '');
+  const c = { src, el, ok: null, unlocked: false, unlocking: false, buf: null };
+  el.addEventListener('canplaythrough', () => { c.ok = true; });
+  el.addEventListener('error', () => { c.ok = false; });
+  return c;
+});
+const clipOK = () => clips.some(c => c.ok !== false);
 function unlockClip() {
-  if (clipUnlocked || clipUnlocking) return;
-  clipUnlocking = true; clipEl.muted = true;
-  const p = clipEl.play();
-  const done = ok => { clipEl.pause(); clipEl.currentTime = 0; clipEl.muted = false; clipUnlocking = false; if (ok) clipUnlocked = true; };
-  if (p && p.then) p.then(() => done(true)).catch(() => done(false)); else done(true);
+  clips.forEach(c => {
+    if (c.unlocked || c.unlocking) return;
+    c.unlocking = true; c.el.muted = true;
+    const done = ok => { c.el.pause(); c.el.currentTime = 0; c.el.muted = false; c.unlocking = false; if (ok) c.unlocked = true; };
+    try { const p = c.el.play(); if (p && p.then) p.then(() => done(true)).catch(() => done(false)); else done(true); } catch (e) { done(false); }
+  });
 }
-function loadClip() {
-  if (clipBuf || !ac) return;
-  fetch('lightweight.mp3').then(r => { if (!r.ok) { clipOK = false; throw 0; } clipOK = true; return r.arrayBuffer(); })
-    .then(b => new Promise((ok, no) => ac.decodeAudioData(b, ok, no))).then(buf => { clipBuf = buf; }).catch(() => {});
+function loadClip() {}   // kept for compatibility; Web Audio copies are decoded only when needed
+function playClipWebAudio(c) {
+  if (!ac) return;
+  const go = buf => { try { if (ac.state !== 'running') ac.resume(); const s = ac.createBufferSource(); s.buffer = buf; s.connect(ac.destination); s.start(); } catch (e) {} };
+  if (c.buf) return go(c.buf);
+  fetch(c.src).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(b => new Promise((ok, no) => ac.decodeAudioData(b, ok, no))).then(buf => { c.buf = buf; go(buf); }).catch(() => {});
 }
-function playClipWebAudio() {
-  if (!ac || !clipBuf) return false;
-  try { if (ac.state !== 'running') ac.resume(); const src = ac.createBufferSource(); src.buffer = clipBuf; src.connect(ac.destination); src.start(); return true; } catch (e) { return false; }
+function pickClip() {
+  const ok = clips.map((c, i) => i).filter(i => clips[i].ok !== false);
+  const pool = ok.length > 1 ? ok.filter(i => i !== lastClip) : ok;
+  if (!pool.length) return null;
+  lastClip = pool[Math.random() * pool.length | 0];
+  return clips[lastClip];
 }
 function playClip(force) {
   if (!S.settings.clip && !force) return;
   try { if ('speechSynthesis' in window && speechSynthesis.speaking) { setTimeout(() => playClip(force), 400); return; } } catch (e) {}
+  const c = pickClip();
+  if (!c) { if (force) toast('Hype clips not found. Open the app from its GitHub link, not from Files.'); return; }
   try {
-    clipEl.muted = false; clipEl.currentTime = 0; clipEl.volume = 1;
-    const p = clipEl.play();
-    if (p && p.catch) p.catch(() => { if (!playClipWebAudio() && force) toast(clipOK === false ? 'lightweight.mp3 is missing on GitHub' : 'iPhone blocked the sound. Tap the screen once, then try again.'); });
-  } catch (e) { playClipWebAudio(); }
+    c.el.muted = false; c.el.currentTime = 0; c.el.volume = 1;
+    const p = c.el.play();
+    if (p && p.catch) p.catch(() => { playClipWebAudio(c); });
+  } catch (e) { playClipWebAudio(c); }
 }
 // "Yeah buddy! Lightweight!" 5 seconds after "Set N. Go!"
 function scheduleClip() { clearTimeout(clipTimer); if (S.settings.clip) clipTimer = setTimeout(playClip, 5000); }
@@ -659,8 +672,8 @@ function viewSettings() {
       <label>Beeps <input class="tog" type="checkbox" data-s="sound" ${S.settings.sound ? 'checked' : ''}></label>
       <label>Voice coach <input class="tog" type="checkbox" data-s="voice" ${S.settings.voice ? 'checked' : ''}></label>
       <label>Coach voice <select id="voicesel"><option value="">Normal (iPhone default)</option>${voices.map(v => `<option value="${esc(v.name)}" ${v.name === S.settings.voiceName ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>
-      <label>"Yeah buddy! Lightweight!" clip <input class="tog" type="checkbox" data-s="clip" ${S.settings.clip ? 'checked' : ''}></label>
-      <div class="sub">Plays 5 seconds after "Set … Go!" when rest ends.</div>
+      <label>Hype clips <input class="tog" type="checkbox" data-s="clip" ${S.settings.clip ? 'checked' : ''}></label>
+      <div class="sub">A random Ronnie clip plays 5 seconds after "Set … Go!" when rest ends.</div>
       <div class="row" style="margin-top:10px"><button class="btn" data-act="testvoice">Test coach</button><button class="btn" data-act="testclip">Test clip</button></div>
       <div class="sub">If you hear nothing, turn the iPhone's silent switch off and raise the volume.</div>
     </div>
@@ -690,7 +703,7 @@ function bind() {
     else if (a === 'endminus' || a === 'endplus') { endReps = Math.max(0, Math.min(ex().reps, endReps + (a === 'endplus' ? 1 : -1))); render(); }
     else if (a === 'endok') confirmEnd();
     else if (a === 'resume') resumeWorkout();
-    else if (a === 'testclip') { unlockAudio(); if (clipOK === false) toast('lightweight.mp3 is missing on GitHub. Upload it with exactly that name.'); playClip(true); }
+    else if (a === 'testclip') { unlockAudio(); unlockClip(); if (!clipOK()) toast('Hype clips not found. Open the app from its GitHub link, not from Files.'); playClip(true); }
     else if (a === 'testvoice') { unlockAudio(); speak('Set nine. Go!'); }
     else if (a === 'addex') {
       const id = 'ex' + Date.now();
