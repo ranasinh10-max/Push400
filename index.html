@@ -194,7 +194,7 @@ const DEFAULT = {
   current: 'pushups',
   exercises: [{ id: 'pushups', name: 'Push-ups', sets: 16, reps: 25, rest: 120 }],
   log: {},              // { 'YYYY-MM-DD': { exerciseId: [ {t, r}, ... ] } }
-  settings: { sound: true, voice: true, clip: true, voiceName: '', days: [1, 2, 3, 4, 5] },   // workout days: 0=Sun … 6=Sat
+  settings: { sound: true, voice: true, clip: true, trainer: true, ambient: false, voiceName: '', days: [1, 2, 3, 4, 5] },   // workout days: 0=Sun … 6=Sat
   rest: null,           // { until: ms, ex: id }
   ended: {}             // { 'YYYY-MM-DD': { exerciseId: true } } workouts stopped early
 };
@@ -231,7 +231,8 @@ const repsOn = (day, id) => setsOn(day, id).reduce((a, s) => a + s.r, 0);
 const isWork = d => S.settings.days.includes(d.getDay());
 const WN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WFULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const APP_VERSION = 8;
+const APP_VERSION = 9;
+let ambPreview = false, ambPrevTimer = 0;
 let nextReps = null, anywayDay = null, lastActive = Date.now(), endSheet = false, endReps = 0;
 const isEnded = (k, id) => !!(S.ended[k] && S.ended[k][id]);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -245,7 +246,6 @@ try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } ca
 function unlockAudio() {
   if (!ac) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) ac = new AC(); }
   if (ac && ac.state === 'suspended') ac.resume();
-  loadClip();
 }
 function beep(freq = 880, dur = .18, when = 0) {
   if (!S.settings.sound || !ac) return;
@@ -256,56 +256,188 @@ function beep(freq = 880, dur = .18, when = 0) {
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + dur + 0.05);
 }
-/* Hype clip. iPhone blocks sound that starts from a timer unless the audio was first started by a tap,
-   so the clip is "unlocked" silently on the first tap and later replayed from the timer.
-   It plays as media, so it also works when the silent switch is on. Web Audio is the fallback. */
-// The hype clips. One is picked at random each time (never the same one twice in a row).
-const CLIPS = ['lightweight.mp3', 'hooo.mp3', 'lightweight2.mp3', 'yup.mp3'];
-let clipTimer = 0, lastClip = -1;
-const clips = CLIPS.map(src => {
-  const el = new Audio(src); el.preload = 'auto'; el.setAttribute('playsinline', '');
-  const c = { src, el, ok: null, unlocked: false, unlocking: false, buf: null };
-  el.addEventListener('canplaythrough', () => { c.ok = true; });
-  el.addEventListener('error', () => { c.ok = false; });
-  return c;
-});
-const clipOK = () => clips.some(c => c.ok !== false);
-function unlockClip() {
-  clips.forEach(c => {
-    if (c.unlocked || c.unlocking) return;
-    c.unlocking = true; c.el.muted = true;
-    const done = ok => { c.el.pause(); c.el.currentTime = 0; c.el.muted = false; c.unlocking = false; if (ok) c.unlocked = true; };
-    try { const p = c.el.play(); if (p && p.then) p.then(() => done(true)).catch(() => done(false)); else done(true); } catch (e) { done(false); }
-  });
+/* ================= AUDIO DIRECTOR =================
+   Every spoken sound (trainer lines, Ronnie clips, the voice coach) goes through ONE queue and ONE player,
+   so two voices can never talk over each other. Gym ambience runs on its own quiet player underneath
+   and is turned down while someone is talking (where the phone allows it).
+   iPhone only lets sound start from a timer if that player was first started by a tap, so both players
+   are "unlocked" silently on the first tap. */
+const pad2 = n => String(n).padStart(2, '0');
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+const TR = n => `sounds/trainer/${n}.mp3`;
+// Trainer clip pools (see the Master Dialogue document)
+const POOLS = {
+  hype: range(1, 25).map(i => pad2(i) + '_hype'),
+  generic: range(17, 25).map(i => pad2(i) + '_count'),                         // "Another set in the bank" etc.
+  instruct: [...range(1, 15), ...range(17, 25)].map(i => pad2(i) + '_instruct'), // form & recovery tips
+  rest: [...range(1, 15), ...range(17, 25)].map(i => pad2(i) + '_rest'),         // "Two minutes on the clock" etc.
+  ronnie: ['lightweight', 'hooo', 'lightweight2', 'yup']
+};
+const COUNT_ALWAYS_NUMBERED = new Set([1, 8, 10, 14, 15]);   // milestone sets always say their own number
+// Shuffle bags: every clip in a pool is used once before any repeats (remembered between workouts)
+let bags = {};
+try { bags = JSON.parse(localStorage.getItem('push400.bags')) || {}; } catch (e) { bags = {}; }
+function draw(pool) {
+  let b = bags[pool];
+  if (!b || !Array.isArray(b.left) || !b.left.length) {
+    const all = POOLS[pool].slice();
+    for (let i = all.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [all[i], all[j]] = [all[j], all[i]]; }
+    if (b && b.last && all.length > 1 && all[0] === b.last) all.push(all.shift());   // no repeat across refills
+    b = bags[pool] = { left: all, last: b && b.last };
+  }
+  const pick = b.left.shift(); b.last = pick;
+  try { localStorage.setItem('push400.bags', JSON.stringify(bags)); } catch (e) {}
+  return pick;
 }
-function loadClip() {}   // kept for compatibility; Web Audio copies are decoded only when needed
-function playClipWebAudio(c) {
-  if (!ac) return;
-  const go = buf => { try { if (ac.state !== 'running') ac.resume(); const s = ac.createBufferSource(); s.buffer = buf; s.connect(ac.destination); s.start(); } catch (e) {} };
-  if (c.buf) return go(c.buf);
-  fetch(c.src).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(b => new Promise((ok, no) => ac.decodeAudioData(b, ok, no))).then(buf => { c.buf = buf; go(buf); }).catch(() => {});
+const ronnieSrc = n => n + '.mp3';
+
+/* ---------- the voice queue ---------- */
+const voiceEl = new Audio(); voiceEl.preload = 'auto'; voiceEl.setAttribute('playsinline', '');
+let vq = [], vBusy = false, vGen = 0, voiceUnlocked = false;
+const voiceBusy = () => vBusy || vq.length > 0;
+// item: { kind: 'clip'|'tts'|'gap', src, text, ms, tag, expires }
+function enqueue(item, front) { if (front) vq.unshift(item); else vq.push(item); pump(); }
+function dropQueued(pred) { vq = vq.filter(it => !pred(it)); }
+function stopVoice(pred) {
+  // stop what is playing now (only if it matches) and remove matching queued items
+  dropQueued(pred || (() => true));
+  if (vBusy && (!pred || (vNow && pred(vNow)))) { vGen++; vBusy = false; vNow = null; try { voiceEl.pause(); } catch (e) {} try { speechSynthesis.cancel(); } catch (e) {} duck(false); pump(); }
 }
-function pickClip() {
-  const ok = clips.map((c, i) => i).filter(i => clips[i].ok !== false);
-  const pool = ok.length > 1 ? ok.filter(i => i !== lastClip) : ok;
-  if (!pool.length) return null;
-  lastClip = pool[Math.random() * pool.length | 0];
-  return clips[lastClip];
+let vNow = null;
+function pump() {
+  if (vBusy) return;
+  while (vq.length && vq[0].expires && Date.now() > vq[0].expires) vq.shift();
+  if (!vq.length) { duck(false); return; }
+  const it = vq.shift(), gen = ++vGen; vBusy = true; vNow = it; duck(it.kind !== 'gap');
+  let fin = false, to = 0;
+  const done = () => { if (fin || gen !== vGen) return; fin = true; clearTimeout(to); vBusy = false; vNow = null; pump(); };
+  if (it.kind === 'gap') { to = setTimeout(done, it.ms); return; }
+  if (it.kind === 'tts') {
+    if (!S.settings.voice || !('speechSynthesis' in window)) return done();
+    try { const u = utter(it.text); u.onend = done; u.onerror = done; speechSynthesis.speak(u); } catch (e) { return done(); }
+    to = setTimeout(done, 1500 + it.text.length * 90);   // safety net if the phone never reports "finished"
+    return;
+  }
+  // clip
+  const failed = () => { if (it.onFail) it.onFail(); done(); };
+  voiceEl.onended = done; voiceEl.onerror = failed;
+  to = setTimeout(done, 9000);
+  try {
+    voiceEl.muted = false; voiceEl.src = it.src; voiceEl.currentTime = 0;
+    const p = voiceEl.play();
+    if (p && p.catch) p.catch(() => { playWebAudio(it.src, done, failed); });
+  } catch (e) { playWebAudio(it.src, done, failed); }
 }
+// fallback for phones that refuse the media player: decode and play through Web Audio
+const waCache = {};
+function playWebAudio(src, done, failed) {
+  failed = failed || done;
+  if (!ac) return failed();
+  const go = buf => { try { if (ac.state !== 'running') ac.resume(); const n = ac.createBufferSource(); n.buffer = buf; n.connect(ac.destination); n.onended = done; n.start(); } catch (e) { done(); } };
+  if (waCache[src]) return go(waCache[src]);
+  fetch(src).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(b => new Promise((ok, no) => ac.decodeAudioData(b, ok, no)))
+    .then(buf => { waCache[src] = buf; go(buf); }).catch(failed);
+}
+function say(text, opts = {}) { if (!S.settings.voice) return; enqueue({ kind: 'tts', text, tag: opts.tag || 'coach' }, opts.front); }
+const MISSING = 'Sound files not found. Open the app from its GitHub link, not from Files.';
+function clip(src, tag, opts = {}) { enqueue({ kind: 'clip', src, tag, expires: opts.expires, onFail: opts.onFail }, opts.front); }
+function gap(ms, tag) { enqueue({ kind: 'gap', ms, tag }); }
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+/* ---------- gym trainer (combinatorial lines) ---------- */
+// The trainer's lines are written for the standard workout: push-ups, 16 sets x 25 reps, 2-minute rest.
+function trainerFits(e) { return S.settings.trainer && e.id === 'pushups' && e.sets === 16 && e.reps === 25; }
+let instructTimer = 0;
+function trainerAfterSet(e, n) {
+  const T = 'trainer';
+  if (n >= e.sets) {                                   // finale: hype, "all sixteen sets complete", cooldown
+    clip(TR(draw('hype')), T); gap(rnd(250, 500), T); clip(TR('16_count'), T); gap(rnd(600, 900), T); clip(TR('16_instruct'), T);
+    return;
+  }
+  const count = COUNT_ALWAYS_NUMBERED.has(n) || Math.random() < 0.5 ? TR(pad2(n) + '_count') : TR(draw('generic'));
+  const r = Math.random(), hype = TR(draw('hype'));
+  if (r < 0.5) { clip(hype, T); gap(rnd(200, 450), T); clip(count, T); }          // "Boom!"  "Set three complete."
+  else if (r < 0.8) { clip(count, T); gap(rnd(200, 450), T); clip(hype, T); }     // "Set three complete."  "Boom!"
+  else clip(count, T);                                                                // just the count
+  gap(rnd(300, 600), T);
+  if (e.rest === 120) clip(TR(draw('rest')), T); else say(`Rest ${restWords(e.rest)}.`, { tag: T });
+  // a form / recovery tip somewhere in the middle of most rests
+  clearTimeout(instructTimer);
+  if (Math.random() < 0.85) {
+    const at = Math.min(e.rest - 20, rnd(35, 70)) * 1000, setNo = n;
+    if (at > 5000) instructTimer = setTimeout(() => {
+      if (S.rest && setsOn(today(), e.id).length === setNo) clip(TR(draw('instruct')), 'tip', { expires: Date.now() + 15000 });
+    }, at);
+  }
+}
+function cancelTrainerRest() { clearTimeout(instructTimer); stopVoice(it => it.tag === 'tip' || it.tag === 'trainer'); }
+
+/* ---------- Ronnie hype clips ---------- */
+let clipTimer = 0;
 function playClip(force) {
   if (!S.settings.clip && !force) return;
-  try { if ('speechSynthesis' in window && speechSynthesis.speaking) { setTimeout(() => playClip(force), 400); return; } } catch (e) {}
-  const c = pickClip();
-  if (!c) { if (force) toast('Hype clips not found. Open the app from its GitHub link, not from Files.'); return; }
-  try {
-    c.el.muted = false; c.el.currentTime = 0; c.el.volume = 1;
-    const p = c.el.play();
-    if (p && p.catch) p.catch(() => { playClipWebAudio(c); });
-  } catch (e) { playClipWebAudio(c); }
+  clip(ronnieSrc(draw('ronnie')), 'ronnie', { expires: force ? 0 : Date.now() + 12000, onFail: force ? () => toast(MISSING) : null });   // waits its turn, never talks over anyone
 }
-// "Yeah buddy! Lightweight!" 5 seconds after "Set N. Go!"
-function scheduleClip() { clearTimeout(clipTimer); if (S.settings.clip) clipTimer = setTimeout(playClip, 5000); }
-function cancelClip() { clearTimeout(clipTimer); }
+// After "Set N. Go!": with the trainer off, always 5 s later. With the trainer on, at a random moment
+// 4-9 s later and on about 3 of every 4 sets, so it feels natural next to the trainer.
+function scheduleClip() {
+  clearTimeout(clipTimer);
+  if (!S.settings.clip) return;
+  const withTrainer = trainerFits(ex());
+  if (withTrainer && Math.random() > 0.75) return;
+  clipTimer = setTimeout(() => playClip(), withTrainer ? rnd(4000, 9000) : 5000);
+}
+function cancelClip() { clearTimeout(clipTimer); stopVoice(it => it.tag === 'ronnie'); }
+const clipOK = () => true;
+
+/* ---------- gym ambience ---------- */
+const AMB = ['sounds/ambient/gym1.mp3', 'sounds/ambient/gym2.mp3', 'sounds/ambient/gym3.mp3'];
+const ambEl = new Audio(); ambEl.preload = 'none'; ambEl.setAttribute('playsinline', '');
+let ambOn = false, ambLast = -1, ambUnlocked = false, ambStopTimer = 0;
+const AMB_VOL = 0.7, AMB_DUCK = 0.25;          // volume is fixed on iPhone, so the files themselves are mixed quiet
+function duck(on) { try { ambEl.volume = on ? AMB_DUCK : AMB_VOL; } catch (e) {} }
+function nextAmb() {
+  let i; do { i = Math.random() * AMB.length | 0; } while (i === ambLast && AMB.length > 1);
+  ambLast = i; ambEl.src = AMB[i]; duck(voiceBusy());
+  const p = ambEl.play(); if (p && p.catch) p.catch(() => { ambOn = false; });
+}
+ambEl.addEventListener('ended', () => { if (ambOn) nextAmb(); });   // when one recording ends, a different one starts
+function workoutActive() {
+  const e = ex(), d = today(), n = setsOn(d, e.id).length;
+  if (n >= e.sets || isEnded(d, e.id)) return false;
+  return isWork(new Date()) || n > 0 || anywayDay === d;
+}
+function ambSync() {
+  if (ambPreview) return;   // the Settings preview controls the player while it runs
+  const want = S.settings.ambient && document.visibilityState === 'visible' && workoutActive();
+  if (want) {
+    clearTimeout(ambStopTimer);
+    if (!ambOn) { ambOn = true; nextAmb(); }
+    else if (ambEl.paused && ambEl.src) { const p = ambEl.play(); if (p && p.catch) p.catch(() => {}); }
+  } else if (ambOn) {
+    // let the finale finish over the gym noise, then stop
+    clearTimeout(ambStopTimer);
+    ambStopTimer = setTimeout(() => { if (!(S.settings.ambient && document.visibilityState === 'visible' && workoutActive())) { ambOn = false; try { ambEl.pause(); } catch (e) {} } },
+      document.visibilityState === 'visible' && S.settings.ambient ? 8000 : 0);
+  }
+}
+
+/* ---------- unlock players on the first taps (iPhone rule) ---------- */
+function unlockEl(el, src, flagSetter) {
+  if (!el.src) el.src = src;
+  el.muted = true;
+  try {
+    const p = el.play();
+    // if the player got real work while unlocking, leave it playing
+    const inUse = () => (el === voiceEl && vBusy) || (el === ambEl && ambOn);
+    const fin = ok => { if (inUse()) { el.muted = false; if (ok) flagSetter(); return; } try { el.pause(); el.currentTime = 0; } catch (e) {} el.muted = false; if (ok) flagSetter(); };
+    if (p && p.then) p.then(() => fin(true)).catch(() => fin(false)); else fin(true);
+  } catch (e) { el.muted = false; }
+}
+function unlockClip() {
+  if (!voiceUnlocked && !vBusy) unlockEl(voiceEl, TR('01_hype'), () => { voiceUnlocked = true; });
+  if (!ambUnlocked && !ambOn) unlockEl(ambEl, AMB[0], () => { ambUnlocked = true; });
+}
 function goBeeps() { beep(660, .15, 0); beep(660, .15, .35); beep(990, .45, .7); }
 // Deep male English voices found on iPhones (best first). Pitch is lowered for a calm, commanding tone.
 const MALE = ['Daniel', 'Arthur', 'Aaron', 'Rishi', 'Reed', 'Oliver', 'Gordon', 'Fred', 'Alex', 'Tom', 'Ralph', 'Albert', 'Google UK English Male'];
@@ -324,10 +456,7 @@ function utter(text) {
   u.pitch = 1; u.rate = 1; u.volume = 1;
   return u;
 }
-function speak(text) {
-  if (!S.settings.voice || !('speechSynthesis' in window)) return;
-  try { speechSynthesis.cancel(); speechSynthesis.speak(utter(text)); } catch (e) {}
-}
+function speak(text) { say(text); }
 let wl = null, nsv = null;
 const NOSLEEP = 'data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMqbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlR0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAACAAAAAgAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAAAAABAAAAAAHMbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAgABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABd21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAATdzdGJsAAAAt3N0c2QAAAAAAAAAAQAAAKdhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAACAAIABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAALWF2Y0MBQsAK/+EAFmdCwAraJbARAAADAAEAAAMAAg8SJqABAARozjyAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAACnAAAApwAAAAGHN0dHMAAAAAAAAAAQAAAAIAAEAAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAIAAAABAAAAHHN0c3oAAAAAAAAAAAAAAAIAAAKSAAAACgAAABRzdGNvAAAAAAAAAAEAAANaAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2MC4xNi4xMDAAAAAIZnJlZQAAAqRtZGF0AAACegYF//923EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTEgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MToweDEgbWU9aGV4IHN1Ym1lPTIgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MCBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTAgOHg4ZGN0PTAgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9MCB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIHN0aXRjaGFibGU9MSBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MCB3ZWlnaHRwPTAga2V5aW50PTI1MCBrZXlpbnRfbWluPTEgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD0xMCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAQZYiEBn///w9FAAFPfyddeAAAAAZBmiAY8sA=';
 async function wake() {
@@ -356,41 +485,48 @@ function doneSet() {
   if (list.length >= e.sets) return;
   list.push({ t: Date.now(), r: nextReps || e.reps }); nextReps = null;
   beep(1046, .12);
+  stopVoice(it => it.tag === 'coach' || it.tag === 'tip');   // a new set makes old announcements stale
+  const useTrainer = trainerFits(e);
   if (list.length >= e.sets) {
     S.rest = null; save(); render(); celebrate();
-    speak(`Amazing! ${repsOn(d, e.id)} ${e.name} done today.`);
+    if (useTrainer) trainerAfterSet(e, list.length); else speak(`Amazing! ${repsOn(d, e.id)} ${e.name} done today.`);
   } else {
     S.rest = { until: Date.now() + e.rest * 1000, ex: e.id };
     announced10 = false;
     save(); render();
-    speak(`Set ${list.length} done. Rest ${restWords(e.rest)}.`);
+    if (useTrainer) trainerAfterSet(e, list.length); else speak(`Set ${list.length} done. Rest ${restWords(e.rest)}.`);
   }
+  ambSync();
 }
 function restWords(sec) {
   if (sec % 60 === 0) return sec === 60 ? 'one minute' : `${sec / 60} minutes`;
   return `${sec} seconds`;
 }
 function addRest(sec) { if (!S.rest) return; S.rest.until += sec * 1000; save(); render(); }
-function skipRest() { if (!S.rest) return; lastActive = Date.now(); unlockAudio(); S.rest = null; save(); render(); goBeeps(); speak(`Set ${setsOn(today(), ex().id).length + 1}. Go!`); scheduleClip(); }
-function openEnd() { cancelClip(); endSheet = true; endReps = 0; render(); }
+function announceGo(n) {
+  clearTimeout(instructTimer); dropQueued(it => it.tag === 'tip' || it.tag === 'trainer' || it.tag === 'coach');
+  goBeeps(); say(`Set ${n}. Go!`, { front: true, tag: 'go' }); scheduleClip();
+}
+function skipRest() { if (!S.rest) return; lastActive = Date.now(); unlockAudio(); S.rest = null; save(); render(); announceGo(setsOn(today(), ex().id).length + 1); }
+function openEnd() { cancelClip(); cancelTrainerRest(); endSheet = true; endReps = 0; render(); }
 function confirmEnd() {
   const e = ex(), d = today();
   if (endReps > 0) { S.log[d] = S.log[d] || {}; S.log[d][e.id] = S.log[d][e.id] || []; S.log[d][e.id].push({ t: Date.now(), r: endReps }); }
   S.ended[d] = S.ended[d] || {}; S.ended[d][e.id] = true;
   S.rest = null; endSheet = false; save(); render();
   const r = repsOn(d, e.id);
-  speak(r ? `Workout ended. ${r} ${e.name} saved. Good work.` : 'Workout ended.');
+  stopVoice(); speak(r ? `Workout ended. ${r} ${e.name} saved. Good work.` : 'Workout ended.'); ambSync();
 }
-function resumeWorkout() { const d = today(); if (S.ended[d]) delete S.ended[d][ex().id]; lastActive = Date.now(); save(); render(); }
+function resumeWorkout() { const d = today(); if (S.ended[d]) delete S.ended[d][ex().id]; lastActive = Date.now(); save(); render(); ambSync(); }
 function resetToday() {
   if (!confirm("Delete ALL of today's progress? This cannot be undone.")) return;
-  delete S.log[today()]; delete S.ended[today()]; S.rest = null; nextReps = null; save(); render(); toast("Today's progress deleted");
+  delete S.log[today()]; delete S.ended[today()]; S.rest = null; nextReps = null; cancelClip(); cancelTrainerRest(); stopVoice(); save(); render(); ambSync(); toast("Today's progress deleted");
 }
-function undo() { cancelClip();
+function undo() { cancelClip(); cancelTrainerRest();
   const e = ex(), list = setsOn(today(), e.id);
   if (!list.length) return;
   if (!confirm(`Remove the last set of ${e.name}?`)) return;
-  list.pop(); S.rest = null; save(); render(); toast('Last set removed');
+  list.pop(); S.rest = null; save(); render(); ambSync(); toast('Last set removed');
 }
 
 /* ---------- rest ticker ---------- */
@@ -401,10 +537,10 @@ setInterval(() => {
   const left = S.rest.until - Date.now();
   if (left <= 0) {
     const rid = S.rest.ex; S.rest = null; save(); render();
-    goBeeps(); speak(`Set ${setsOn(today(), rid).length + 1}. Go!`); scheduleClip();
+    announceGo(setsOn(today(), rid).length + 1);
     return;
   }
-  if (left <= 10000 && !announced10) { announced10 = true; beep(740, .1); speak('Ten seconds'); }
+  if (left <= 10000 && !announced10) { announced10 = true; beep(740, .1); if (!voiceBusy()) speak('Ten seconds'); }
   if (left <= 3000 && left > 0) { const s = Math.ceil(left / 1000); if (s !== lastCount) { lastCount = s; beep(520, .08); } }
   updateRest(left);
 }, 200);
@@ -672,9 +808,14 @@ function viewSettings() {
       <label>Beeps <input class="tog" type="checkbox" data-s="sound" ${S.settings.sound ? 'checked' : ''}></label>
       <label>Voice coach <input class="tog" type="checkbox" data-s="voice" ${S.settings.voice ? 'checked' : ''}></label>
       <label>Coach voice <select id="voicesel"><option value="">Normal (iPhone default)</option>${voices.map(v => `<option value="${esc(v.name)}" ${v.name === S.settings.voiceName ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>
+      <label>Gym trainer <input class="tog" type="checkbox" data-s="trainer" ${S.settings.trainer ? 'checked' : ''}></label>
+      <div class="sub">A personal trainer counts your sets, hypes you up, starts the rest and gives form tips. Lines are mixed differently every time. Works with the standard 16 × 25 push-ups.</div>
+      <label>Gym ambience <input class="tog" type="checkbox" data-s="ambient" ${S.settings.ambient ? 'checked' : ''}></label>
+      <div class="sub">Quiet background sounds of a busy gym during your workout. 3 recordings, played in random order.</div>
       <label>Hype clips <input class="tog" type="checkbox" data-s="clip" ${S.settings.clip ? 'checked' : ''}></label>
       <div class="sub">A random Ronnie clip plays 5 seconds after "Set … Go!" when rest ends.</div>
-      <div class="row" style="margin-top:10px"><button class="btn" data-act="testvoice">Test coach</button><button class="btn" data-act="testclip">Test clip</button></div>
+      <div class="row" style="margin-top:10px"><button class="btn" data-act="testvoice">Test coach</button><button class="btn" data-act="testtrainer">Test trainer</button><button class="btn" data-act="testclip">Test clip</button></div>
+      <button class="btn" style="width:100%;margin-top:8px" data-act="testamb">${ambPreview ? '■ Stop ambience preview' : '▶ Preview gym ambience'}</button>
       <div class="sub">If you hear nothing, turn the iPhone's silent switch off and raise the volume.</div>
     </div>
     <div class="section">Backup</div>
@@ -697,13 +838,19 @@ function bind() {
     else if (a === 'skip') skipRest();
     else if (a === 'undo') undo();
     else if (a === 'minus' || a === 'plus') { const cur = nextReps || ex().reps; nextReps = Math.max(1, Math.min(500, cur + (a === 'plus' ? 1 : -1))); render(); }
-    else if (a === 'anyway') { anywayDay = today(); lastActive = Date.now(); render(); }
+    else if (a === 'anyway') { anywayDay = today(); lastActive = Date.now(); render(); ambSync(); }
     else if (a === 'end') openEnd();
     else if (a === 'endcancel') { endSheet = false; lastActive = Date.now(); render(); }
     else if (a === 'endminus' || a === 'endplus') { endReps = Math.max(0, Math.min(ex().reps, endReps + (a === 'endplus' ? 1 : -1))); render(); }
     else if (a === 'endok') confirmEnd();
     else if (a === 'resume') resumeWorkout();
-    else if (a === 'testclip') { unlockAudio(); unlockClip(); if (!clipOK()) toast('Hype clips not found. Open the app from its GitHub link, not from Files.'); playClip(true); }
+    else if (a === 'testclip') { unlockAudio(); unlockClip(); playClip(true); }
+    else if (a === 'testtrainer') { unlockAudio(); unlockClip(); const n = 1 + (Math.random() * 15 | 0); const T = 'test';
+      clip(TR(draw('hype')), T, { onFail: () => toast(MISSING) }); gap(300, T); clip(TR(pad2(n) + '_count'), T); gap(400, T); clip(TR(draw('rest')), T); gap(600, T); clip(TR(draw('instruct')), T); }
+    else if (a === 'testamb') { unlockClip(); ambPreview = !ambPreview;
+      if (ambPreview) { ambOn = true; nextAmb(); clearTimeout(ambPrevTimer); ambPrevTimer = setTimeout(() => { ambPreview = false; ambSync(); if (!workoutActive() || !S.settings.ambient) { ambOn = false; ambEl.pause(); } if (tab === 'settings') render(); }, 15000); }
+      else { clearTimeout(ambPrevTimer); if (!(S.settings.ambient && workoutActive())) { ambOn = false; ambEl.pause(); } }
+      render(); }
     else if (a === 'testvoice') { unlockAudio(); speak('Set nine. Go!'); }
     else if (a === 'addex') {
       const id = 'ex' + Date.now();
@@ -734,7 +881,10 @@ function bind() {
   });
   const vs = document.getElementById('voicesel');
   if (vs) vs.onchange = () => { S.settings.voiceName = vs.value; save(); speak('Set nine. Go!'); };
-  document.querySelectorAll('[data-s]').forEach(inp => inp.onchange = () => { S.settings[inp.dataset.s] = inp.checked; save(); if (inp.checked) { unlockAudio(); beep(880, .12); } });
+  document.querySelectorAll('[data-s]').forEach(inp => inp.onchange = () => { S.settings[inp.dataset.s] = inp.checked; save(); unlockClip();
+    if (inp.dataset.s === 'ambient') ambSync();
+    if (inp.dataset.s === 'trainer' && !inp.checked) cancelTrainerRest();
+    if (inp.dataset.s === 'clip' && !inp.checked) cancelClip(); if (inp.checked) { unlockAudio(); beep(880, .12); } });
   const f = $('#importfile');
   if (f) f.onchange = async () => {
     try {
@@ -846,6 +996,7 @@ document.addEventListener('visibilitychange', () => {
     wake();
     render();
   }
+  ambSync();   // gym ambience pauses when the app is hidden and comes back with it
 });
 let speechUnlocked = false;
 document.addEventListener('touchstart', () => {
@@ -853,11 +1004,14 @@ document.addEventListener('touchstart', () => {
   // iPhone only allows speech after the first tap: say an empty phrase once to unlock it
   if (!speechUnlocked && 'speechSynthesis' in window) { speechUnlocked = true; try { speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); } catch (e) {} }
 }, { passive: true });
-document.addEventListener('click', () => { wake(); unlockClip(); });
+document.addEventListener('click', () => { wake(); unlockClip(); setTimeout(ambSync, 0); });
 wake();   // keep the screen on from the moment the app opens
 let lastDay = today();
-setInterval(() => { if (today() !== lastDay) { lastDay = today(); S.rest = null; save(); render(); } }, 30000);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+setInterval(() => { if (today() !== lastDay) { lastDay = today(); S.rest = null; cancelTrainerRest(); save(); render(); ambSync(); } }, 30000);
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+  navigator.serviceWorker.ready.then(r => { if (r.active) r.active.postMessage('cache-sounds'); }).catch(() => {});
+}
 try { const v = +localStorage.getItem('push400.ver'); if (v && v < APP_VERSION) setTimeout(() => toast('✨ App updated'), 600); localStorage.setItem('push400.ver', APP_VERSION); } catch (e) {}
 render();
 </script>

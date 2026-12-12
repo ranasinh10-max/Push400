@@ -1,6 +1,6 @@
 # Push 400
 
-A workout web app for iPhone and Android: 16 sets of 25 push-ups, a 2-minute rest timer, Ronnie hype clips, and charts in an Insights tab.
+A workout web app for iPhone and Android: 16 sets of 25 push-ups, a 2-minute rest timer, a gym trainer voice (99 lines, mixed differently every set), optional gym ambience, Ronnie hype clips, and charts in an Insights tab.
 
 Live app: https://ranasinh10-max.github.io/Push400/
 All workout data is stored on the phone itself, and the app works offline.
